@@ -1,0 +1,23 @@
+# Benchmark outputs
+results/
+*.csv
+*.txt
+*.log
+
+# Benchmark fixtures (large prose / code samples, regenerated locally)
+fixtures/
+
+# Python environment
+.venv/
+.python-version
+__pycache__/
+*.pyc
+
+# macOS / editor noise
+.DS_Store
+.DS_Store?
+._*
+.Spotlight-V100
+.Trashes
+ehthumbs.db
+Thumbs.db
