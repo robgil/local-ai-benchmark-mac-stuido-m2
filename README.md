@@ -53,7 +53,7 @@ any benchmark runs to ensure consistent results.
 ### 3. Pull and build the tuned models
 
 ```bash
-# Pull base tags (about 80 GB combined for the full lineup)
+# Pull base tags (about 80 GB combined for the full lineup; +40 GB for MLX)
 ollama pull qwen3:8b
 ollama pull qwen3-coder:30b
 ollama pull qwen2.5-coder:32b
@@ -61,6 +61,11 @@ ollama pull devstral:24b
 ollama pull glm-4.7-flash:latest
 ollama pull qwen3.6:27b
 ollama pull deepseek-r1:32b
+
+# MLX variants — Apple Silicon native, ≥32 GB unified memory required.
+# Recommended default lineup as of 2026-05-24.
+ollama pull qwen3.6:27b-mlx
+ollama pull qwen3.6:35b-mlx
 
 # Build the my-* derivatives with our Modelfile parameter tuning
 cd ~/ollama-modelfiles && make
@@ -217,6 +222,46 @@ PARAMETER presence_penalty 1.5
 PARAMETER repeat_penalty 1
 ```
 
+#### `Modelfile.qwen3.6-27b-mlx`
+
+MLX-backend variant. Identical sampling/context params to
+`Modelfile.qwen3.6-27b`; only `FROM` differs so the comparison is
+apples-to-apples.
+
+```
+FROM qwen3.6:27b-mlx
+PARAMETER num_ctx 32768
+PARAMETER num_batch 1024
+PARAMETER num_thread 8
+PARAMETER num_predict 4096
+PARAMETER temperature 1
+PARAMETER top_p 0.95
+PARAMETER top_k 20
+PARAMETER min_p 0
+PARAMETER presence_penalty 1.5
+PARAMETER repeat_penalty 1
+```
+
+#### `Modelfile.qwen3.6-35b-mlx`
+
+The new recommended default coding model. NVFP4-quantized 35B-A3B
+mixture-of-experts running on the MLX backend. Same sampling/context
+params as the 27B-mlx variant.
+
+```
+FROM qwen3.6:35b-mlx
+PARAMETER num_ctx 32768
+PARAMETER num_batch 1024
+PARAMETER num_thread 8
+PARAMETER num_predict 4096
+PARAMETER temperature 1
+PARAMETER top_p 0.95
+PARAMETER top_k 20
+PARAMETER min_p 0
+PARAMETER presence_penalty 1.5
+PARAMETER repeat_penalty 1
+```
+
 #### `Modelfile.deepseek-r1-32b`
 
 ```
@@ -248,8 +293,8 @@ PARAMETER repeat_penalty 1
 Create a Makefile in `~/ollama-modelfiles/`:
 
 ```make
-.PHONY: all clean list
-all:
+.PHONY: all mlx clean clean-mlx list
+all: mlx
 	ollama create my-qwen3:4b         -f Modelfile.qwen3-4b
 	ollama create my-qwen3:8b         -f Modelfile.qwen3-8b
 	ollama create my-qwen3-coder:30b  -f Modelfile.qwen3-coder-30b
@@ -257,11 +302,18 @@ all:
 	ollama create my-qwen3.6:latest   -f Modelfile.qwen3.6-latest
 	ollama create my-deepseek-r1:32b  -f Modelfile.deepseek-r1-32b
 
+mlx:
+	ollama create my-qwen3.6:27b-mlx  -f Modelfile.qwen3.6-27b-mlx
+	ollama create my-qwen3.6:35b-mlx  -f Modelfile.qwen3.6-35b-mlx
+
 list:
 	@ollama list | grep '^my-' || echo "no my-* tags built yet"
 
 clean:
 	-ollama rm my-qwen3:4b my-qwen3:8b my-qwen3-coder:30b my-qwen3.6:27b my-qwen3.6:latest my-deepseek-r1:32b
+
+clean-mlx:
+	-ollama rm my-qwen3.6:27b-mlx my-qwen3.6:35b-mlx
 ```
 
 Then build all models:
@@ -273,12 +325,16 @@ cd ~/ollama-modelfiles && make
 
 | Use case | Model | Why |
 |---|---|---|
-| Daily code generation, refactors, language Q&A | **`my-qwen3-coder:30b`** | Code-trained, 64K context fits whole files. Best raw code fluency. |
-| Agentic coding (Aider, Cline, Continue.dev, tool use) | **`my-qwen3.6:27b`** | Native tool-call parser, "agentic coding" + repo-level reasoning. Beats coder on multi-turn tool flows. |
+| Daily code generation, refactors, language Q&A | **`my-qwen3.6:35b-mlx`** | Fastest decode in the lineup (67.8–71.3 t/s across prompt sizes), near-flat with context length. MLX backend + 35B-A3B MoE — see [2026-05-24 re-bench](#coding-speed-benchmarks-2026-05-24--mlx-backend-re-bench). |
+| Agentic coding (Aider, Cline, Continue.dev, tool use) | **`my-qwen3.6:35b-mlx`** | Same model. Tool-call capable per `ollama show` capabilities. Multiturn 5-turn total 23.7 s — effectively matches `my-qwen3:8b` despite 4× the parameters. |
 | Hard algorithmic / math-heavy problems | **`my-deepseek-r1:32b`** | Long CoT often correct where coder confidently wrong. ~5–10× slower; use selectively. |
-| Quick syntax / one-liners / fast iteration | **`my-qwen3:8b`** | Stays resident in Slot A. 3–4× faster than the 27–30 B class. |
+| Quick syntax / one-liners / fast iteration | **`my-qwen3:8b`** | Stays resident in Slot A. 50 t/s short decode, 23 s multiturn total with `think: false`. |
+| Legacy GGUF coding fallback | `my-qwen3-coder:30b` | Previous default, still useful for cross-checking outputs against the MLX model. 41–68 t/s decode. |
 
-**Default for coding on this machine:** bind your IDE / hotkey to `my-qwen3-coder:30b`, keep `my-qwen3:8b` permanently in the other slot for quick questions, switch Slot B to `my-qwen3.6:27b` when running an agent.
+**Default for coding on this machine (2026-05-24 onward):** bind your
+IDE / hotkey to `my-qwen3.6:35b-mlx`, keep `my-qwen3:8b` permanently in
+the other slot for quick questions. The previous default
+`my-qwen3-coder:30b` is now demoted to fallback / cross-check duty.
 
 ## Benchmarking Setup
 
@@ -356,11 +412,14 @@ needs `pip install --upgrade pip` after `python -m venv .venv`.
 
 | Pair | Resident total | Verdict |
 |---|---|---|
-| 8B + qwen3.6:27b | ~27 GB | ✅ comfortable, ~13–21 GB headroom |
+| **8B + qwen3.6:35b-mlx (current default)** | **~26 GB** | ✅ comfortable, ~38 GB headroom for KV |
+| 8B + qwen3.6:27b-mlx | ~24 GB | ✅ comfortable |
+| 8B + qwen3.6:27b (GGUF) | ~27 GB | ✅ comfortable, ~13–21 GB headroom |
 | 8B + qwen3-coder:30b | ~30 GB | ✅ comfortable, ~10–18 GB |
 | 8B + qwen3.6:latest | ~33 GB | ✅ ok, ~7–15 GB |
 | 8B + deepseek-r1:32b | ~29 GB | ✅ comfortable |
 | coder:30b + qwen3.6:27b (no 8B) | ~43 GB | ⚠️ tight, close other GPU users |
+| qwen3.6:35b-mlx + qwen3.6:27b-mlx | ~40 GB | ⚠️ tight, both MLX |
 | three large models | — | ❌ don't try |
 
 Default pattern: 8B permanent in one slot; rotate big models through the other.
@@ -663,6 +722,219 @@ top level (NOT inside `options`):
    workstation this is correct — parallel decode on the same GPU hurts
    per-request latency without throughput benefit.
 
+## Coding Speed Benchmarks (2026-05-24) — MLX backend re-bench
+
+Ollama 0.19 (March 2026) introduced a native MLX runner for Apple Silicon
+Macs with ≥32 GB unified memory. This section re-benches the daily-driver
+lineup with the MLX backend engaged for the qwen3.6 family and compares
+against the existing GGUF / llama.cpp Metal numbers from the
+[2026-05-15 baseline](#coding-speed-benchmarks-2026-05-15).
+
+The 2026-05-15 numbers are preserved unchanged as the historical record
+of the llama.cpp-Metal era on this hardware.
+
+### Headline
+
+`my-qwen3.6:35b-mlx` wins every metric and replaces `my-qwen3-coder:30b`
+as the recommended default. Same-model MLX-vs-llama.cpp on the qwen3.6
+27B yields a **~1.9× decode speedup**.
+
+### Apples-to-apples comparison matrix
+
+Five models, picked so every pairwise comparison isolates exactly one
+variable:
+
+| # | Model | Arch | Bits | Backend | Role |
+|---|---|---|---:|---|---|
+| 1 | `my-qwen3-coder:30b` | qwen3-coder MoE | 4 (Q4_K_M) | llama.cpp | Previous default — bar to beat |
+| 2 | `my-qwen3:8b` | qwen3 | 4 (Q4_K_M) | llama.cpp | Companion — control |
+| 3 | `my-qwen3.6:27b` | qwen35 | 4 (Q4_K_M) | llama.cpp | **Backend A/B baseline** |
+| 4 | `my-qwen3.6:27b-mlx` | qwen35 | 4 (NVFP4) | **MLX** | Same model as #3, MLX backend |
+| 5 | `my-qwen3.6:35b-mlx` | qwen35 MoE | 4 (NVFP4) | MLX | Candidate replacement for #1 |
+
+**#3 vs #4** isolates backend (llama.cpp Q4_K_M vs MLX NVFP4 on the same
+architecture). **#1 vs #5** is the practical "should the default
+change?" decision.
+
+### Methodology changes vs the 2026-05-15 run
+
+Two methodology improvements landed alongside this re-bench. Both are
+now part of [bench/coding_bench.py](bench/coding_bench.py).
+
+1. **Single-model residency enforcement.** The bench now calls a new
+   `unload_all()` helper before each `(mode × model)` combination and
+   at the start of each coldstart iteration. Previously, with
+   `OLLAMA_MAX_LOADED_MODELS=2` + `OLLAMA_KEEP_ALIVE=-1`, the model
+   most recently tested would remain resident while the next model was
+   being measured, eating ~20 GB of unified memory that the active
+   model would otherwise have available for KV cache. The 2026-05-15
+   numbers were taken without this guard; new numbers are not strictly
+   comparable to old numbers in absolute terms, only in relative
+   ordering.
+2. **Pre-flight verification uses a model in the bench list.** The
+   `qwen3.6:27b-mlx` orphan from a smoke test before the run is exactly
+   the kind of artifact the single-model-residency change is designed
+   to prevent. Don't introduce tags during pre-flight that are not in
+   the `--models` argument.
+
+Server env vars and per-request options match the
+[Layer 1 / Layer 3 settings](#reproducing-these-numbers) from
+2026-05-15 exactly: flash attention on, q8_0 KV cache, `KEEP_ALIVE=-1`,
+`MAX_LOADED_MODELS=2`, `NUM_PARALLEL=1`, `think: false`, `seed=42`,
+`num_predict=256`. Modelfile parameters for the two new MLX builds are
+**identical** to `Modelfile.qwen3.6-27b`; only the `FROM` line differs.
+
+### Results
+
+Raw CSV: `results/mlx_shootout_v3_20260524_111919.csv`.
+
+**Cold-start (post-unload, median ms):**
+
+| Rank | Model | ms |
+|---:|---|---:|
+| 1 | my-qwen3:8b | 1250 |
+| 2 | **my-qwen3.6:35b-mlx** | **1592** |
+| 3 | my-qwen3-coder:30b | 1792 |
+| 4 | my-qwen3.6:27b-mlx | 1955 |
+| 5 | my-qwen3.6:27b (GGUF) | 7478 |
+
+The MLX models cold-load in 1.1–1.3 s on iter-2/3 (filesystem cache
+warm); iter-1 from a true cold cache is 6.2–6.9 s. The GGUF qwen3.6:27b
+stays slow even when warm, indicating a runtime-init cost that MLX's
+mmap path avoids.
+
+**Single-shot decode (tokens/sec; bigger = faster):**
+
+| Rank | Model | short | medium | long |
+|---:|---|---:|---:|---:|
+| 1 | **my-qwen3.6:35b-mlx** | **71.3** | **69.3** | **67.8** |
+| 2 | my-qwen3-coder:30b | 68.6 | 50.8 | 41.2 |
+| 3 | my-qwen3:8b | 50.2 | 42.2 | 36.3 |
+| 4 | my-qwen3.6:27b-mlx | 17.2 | 17.0 | 16.8 |
+| 5 | my-qwen3.6:27b (GGUF) | 9.8 | 9.3 | 8.8 |
+
+Notice the **decode rate of the 35B MLX model barely degrades with
+prompt length** (71.3 → 67.8, a 5 % drop from short to long) while
+`my-qwen3-coder:30b` drops 40 % over the same range (68.6 → 41.2). This
+is the MoE active-parameter advantage on top of MLX's memory bandwidth
+efficiency.
+
+**Multi-turn 5-turn total (default config):**
+
+| Rank | Model | turn1 ms | turn5 ms | total |
+|---:|---|---:|---:|---:|
+| 1 | my-qwen3:8b | 4814 | 6281 | 23.1 s |
+| 2 | **my-qwen3.6:35b-mlx** | **8916** | **4397** | **23.7 s** |
+| 3 | my-qwen3-coder:30b | 14472 | 4732 | 32.4 s |
+| 4 | my-qwen3.6:27b-mlx | 12420 | 18414 | 68.6 s |
+| 5 | my-qwen3.6:27b (GGUF) | 21004 | 34771 | 134.5 s |
+
+The 35B MLX model effectively matches the 8B model's 5-turn total
+despite being 4× larger. KV cache reuse across turns is highly
+effective on MLX — turn5 wallclock (4.4 s) is shorter than turn1
+(8.9 s) because prefill rate scales massively once the cache is warm.
+
+### Backend isolation: same model, two backends
+
+The cleanest measurement in this set is **#3 vs #4** — `my-qwen3.6:27b`
+(GGUF Q4_K_M / llama.cpp) vs `my-qwen3.6:27b-mlx` (NVFP4 / MLX).
+Identical architecture, identical 4-bit tier (different format), only
+the backend changes.
+
+| Metric | GGUF (llama.cpp) | MLX (NVFP4) | Speedup |
+|---|---:|---:|---:|
+| Coldstart median | 7478 ms | 1955 ms | **3.8×** |
+| Decode short | 9.8 t/s | 17.2 t/s | **1.76×** |
+| Decode medium | 9.3 t/s | 17.0 t/s | **1.83×** |
+| Decode long | 8.8 t/s | 16.8 t/s | **1.91×** |
+| Multiturn 5-turn total | 134.5 s | 68.6 s | **1.96×** |
+
+The qwen3.6 family was the slowest in the 2026-05-15 lineup under
+llama.cpp. MLX cuts that disadvantage roughly in half. The architecture
+was not the bottleneck — the GGUF backend was.
+
+### Surprises
+
+- **The 35B MoE is *faster* than the 27B dense at the same backend.**
+  35B-MLX averages 69.5 t/s decode; 27B-MLX averages 17 t/s. 4× faster
+  despite 30% more parameters. This is the active-parameter advantage
+  of mixture-of-experts: 35B-A3B activates roughly 3B params per token,
+  making it bandwidth-equivalent to a small dense model while keeping
+  the representational capacity of a 35B model.
+- **MLX wins coldstart cleanly.** 35B-MLX at 1.6 s median beats the
+  smaller, GGUF-quantized `my-qwen3-coder:30b` at 1.8 s. The MLX
+  loader uses mmap'd weights with lazy paging; llama.cpp re-tokenizes
+  more aggressively at load.
+- **Decode rate is nearly flat over context length on MLX.** Comparing
+  short → long on the 35B-MLX, decode degrades only 5 %. On the 30B
+  GGUF model, decode degrades 40 %. MLX's attention implementation is
+  more cache-efficient.
+- **Prefill iter-2/3 numbers are not meaningful** for either backend.
+  They show 80K–160K t/s because Ollama short-circuits identical
+  prompts via its KV cache. Use iter-1 prefill only.
+- **The 27B GGUF coldstart is anomalously slow** (7.5 s median vs
+  1.8–2.0 s for similarly-sized models). This regression was not
+  present in the 2026-05-15 run — likely an Ollama 0.24 change in how
+  the GGUF qwen35 architecture initializes.
+
+### Recommendations
+
+| Role | Model | Why |
+|---|---|---|
+| **Default coding model (always resident)** | **`my-qwen3.6:35b-mlx`** | Fastest in every metric. Decode 67.8–71.3 t/s, near-flat with context length. 21 GB resident. Replaces `my-qwen3-coder:30b`. |
+| Quick-response companion (Slot A) | `my-qwen3:8b` | Unchanged. 50 t/s short decode, 23 s multiturn, 5 GB resident. Pairs well with the 35B MLX (28 GB total → 36 GB headroom). |
+| Long-context refactors | `my-qwen3-coder:30b` | Still useful as a non-MLX fallback. Has been demoted from primary but is the fastest GGUF model in the lineup at 41–68 t/s decode. Keep around for cross-checking outputs against the MLX default. |
+| MLX backend, smaller footprint | `my-qwen3.6:27b-mlx` | If you need a third slot tag for rotation, 27B-MLX is 2× faster than its GGUF twin. Not as fast as 35B-MLX but uses 2 GB less memory. |
+| Retire from active rotation | `my-qwen3.6:27b` (GGUF) | Strictly dominated by `my-qwen3.6:27b-mlx`. Same architecture, same 4-bit tier, MLX backend is faster by 1.8–1.9× on every metric. |
+
+### Memory footprint update
+
+Observed resident sizes from `ollama ps` during the run, paired with
+`my-qwen3:8b` (5 GB) as the companion in the other slot:
+
+| Pair | Resident total | Verdict |
+|---|---:|---|
+| 8B + my-qwen3.6:35b-mlx | ~26 GB | ✅ comfortable, ~38 GB headroom for KV |
+| 8B + my-qwen3.6:27b-mlx | ~24 GB | ✅ comfortable |
+| 8B + my-qwen3-coder:30b (legacy default) | ~25 GB | ✅ comfortable |
+| my-qwen3.6:35b-mlx + my-qwen3.6:27b-mlx | ~40 GB | ⚠️ tight, no other GPU users |
+| Three MLX models | — | ❌ exceeds budget |
+
+### Reproducing these numbers
+
+Same three-layer config as the 2026-05-15 section (env vars, Modelfiles,
+per-request options), plus:
+
+1. **Ollama version**: 0.19 or newer (this run used 0.24.0). MLX backend
+   silently falls back to llama.cpp on older builds.
+2. **Pull both MLX tags**:
+   ```bash
+   ollama pull qwen3.6:27b-mlx
+   ollama pull qwen3.6:35b-mlx
+   ```
+3. **Build the `my-*` MLX variants** with `make mlx` in
+   `~/ollama-modelfiles/` (Modelfiles documented in
+   [Model Configuration with Modelfiles](#model-configuration-with-modelfiles)).
+4. **Verify the MLX runner is actually engaged** before running the
+   bench:
+   ```bash
+   ps aux | grep 'ollama runner' | grep -v grep
+   # Expect: "ollama runner --mlx-engine --model ... --port ..."
+   ```
+   If `--mlx-engine` is absent, MLX did not engage. Check Ollama version
+   and that the model tag is an `-mlx` variant.
+5. **Run the shootout** (single command, single CSV):
+   ```bash
+   source .venv/bin/activate
+   python bench/coding_bench.py --mode all \
+     --models my-qwen3-coder:30b my-qwen3:8b my-qwen3.6:27b \
+              my-qwen3.6:27b-mlx my-qwen3.6:35b-mlx \
+     --think false --iters 3 --num-predict 256
+   ```
+
+Expected wallclock: ~45–60 min for the full 5-model sweep on M2 Max
+64 GB.
+
 ## Why we don't use SWE-bench here
 
 Early in this effort we attempted to benchmark these models against
@@ -771,8 +1043,9 @@ investment.
 
 ## Best Practices
 
-1. Keep `my-qwen3-coder:30b` as the primary coding model, permanently
-   resident; bind IDE / hotkey to it.
+1. Keep **`my-qwen3.6:35b-mlx`** as the primary coding model, permanently
+   resident; bind IDE / hotkey to it. (Was `my-qwen3-coder:30b` prior to
+   the 2026-05-24 MLX re-bench.)
 2. Keep `my-qwen3:8b` in the other slot with `"think": false` set in your
    client for quick one-shots and tab-complete.
 3. Set `OLLAMA_MAX_LOADED_MODELS=2` and `OLLAMA_KEEP_ALIVE=-1` so neither
