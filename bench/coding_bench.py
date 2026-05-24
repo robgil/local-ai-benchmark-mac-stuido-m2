@@ -155,6 +155,23 @@ def unload(model: str) -> None:
         pass
 
 
+def unload_all() -> None:
+    # Evict every currently-loaded model so the next bench gets exclusive unified
+    # memory for its weights + KV cache. Without this, OLLAMA_MAX_LOADED_MODELS=2
+    # leaves a co-resident model occupying ~20 GB and shrinks the KV headroom of
+    # the model under test.
+    try:
+        with urllib.request.urlopen(OLLAMA + "/api/ps", timeout=10) as resp:
+            data = json.loads(resp.read().decode())
+    except Exception:
+        return
+    loaded = [m["name"] for m in data.get("models", [])]
+    for name in loaded:
+        unload(name)
+    if loaded:
+        time.sleep(2)  # let evictions settle
+
+
 # --- Bench modes -------------------------------------------------------------
 
 def bench_single(model: str, *, iters: int = 3, num_predict: int = 256, think: bool | None = None) -> list[dict]:
@@ -220,8 +237,7 @@ def bench_coldstart(model: str, *, iters: int = 3) -> list[dict]:
     """Time to first token after unloading the model."""
     out: list[dict] = []
     for i in range(1, iters + 1):
-        unload(model)
-        time.sleep(2)  # ensure unload settled
+        unload_all()
         t0 = time.time()
         r = _post("/api/generate", {
             "model": model, "prompt": "Reply: OK", "stream": False,
@@ -309,6 +325,7 @@ def main() -> int:
     for mode in modes:
         for model in args.models:
             print(f"\n--- {mode} :: {model} ---")
+            unload_all()
             try:
                 if mode == "single":
                     rows.extend(bench_single(model, iters=args.iters, num_predict=args.num_predict, think=think_val))
